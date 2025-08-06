@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en" >
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Live Soccer Matches JSON</title>
+  <style>
+    body {
+      margin: 0; padding: 1em;
+      background: #121212;
+      color: #00ffcc;
+      font-family: monospace, monospace;
+    }
+    pre {
+      white-space: pre-wrap;
+      word-wrap: break-word;
+      font-size: 14px;
+      overflow-x: auto;
+      max-width: 100vw;
+      max-height: 100vh;
+      margin: 0 auto;
+    }
+  </style>
+</head>
+<body>
+  <pre id="jsonOutput">Loading live soccer data...</pre>
+
+  <script>
+    class ESPNSoccerExtractor {
+      constructor() {
+        this.leagues = [
+          { id: 'eng.1', name: 'Premier League' },
+          { id: 'esp.1', name: 'La Liga' },
+          { id: 'ita.1', name: 'Serie A' },
+          { id: 'ger.1', name: 'Bundesliga' },
+          { id: 'fra.1', name: 'Ligue 1' }
+          // Add others if you want
+        ];
+        this.allMatches = [];
+        this.lastUpdate = null;
+        this.dataReady = false;
+      }
+
+      async loadData() {
+        try {
+          const promises = this.leagues.map(league => this.fetchLeagueJSONP(league));
+          const results = await Promise.allSettled(promises);
+          this.allMatches = [];
+
+          results.forEach(result => {
+            if(result.status === 'fulfilled' && result.value) {
+              this.allMatches.push(...result.value);
+            }
+          });
+
+          this.lastUpdate = new Date().toISOString();
+          this.dataReady = true;
+          return true;
+        } catch (e) {
+          console.error("Failed to load data", e);
+          return false;
+        }
+      }
+
+      fetchLeagueJSONP(league) {
+        return new Promise(resolve => {
+          const callbackName = `espnCallback_${league.id.replace(/\./g,'_')}_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+          const timeout = setTimeout(() => {
+            delete window[callbackName];
+            resolve([]);
+          }, 10000);
+
+          window[callbackName] = (data) => {
+            clearTimeout(timeout);
+            delete window[callbackName];
+            try {
+              const matches = this.parseESPNData(data, league.name);
+              resolve(matches);
+            } catch {
+              resolve([]);
+            }
+            if(script.parentNode) script.parentNode.removeChild(script);
+          };
+
+          const script = document.createElement('script');
+          script.src = `https://site.api.espn.com/apis/site/v2/sports/soccer/${league.id}/scoreboard?limit=100&callback=${callbackName}`;
+          script.async = true;
+          script.onerror = () => {
+            clearTimeout(timeout);
+            delete window[callbackName];
+            resolve([]);
+            if(script.parentNode) script.parentNode.removeChild(script);
+          };
+
+          document.head.appendChild(script);
+        });
+      }
+
+      parseESPNData(data, leagueName) {
+        if (!data || !data.events) return [];
+        return data.events.map(event => {
+          const comp = event.competitions?.[0];
+          const competitors = comp?.competitors || [];
+          if (competitors.length < 2) return null;
+
+          const home = competitors.find(c => c.homeAway === 'home');
+          const away = competitors.find(c => c.homeAway === 'away');
+          if (!home || !away) return null;
+
+          const statusType = comp?.status?.type || {};
+          const rawStatus = statusType.name || 'STATUS_SCHEDULED';
+          let displayStatus = statusType.description || 'Scheduled';
+
+          if (rawStatus.includes('SCHEDULED')) displayStatus = 'Scheduled';
+          else if (rawStatus.includes('PROGRESS') || rawStatus.includes('HALFTIME')) displayStatus = 'Live';
+          else if (rawStatus.includes('FINAL') || rawStatus.includes('POST')) displayStatus = 'FT';
+
+          return {
+            id: event.id,
+            league: leagueName,
+            teams: [home.team?.displayName || 'Home', away.team?.displayName || 'Away'],
+            score: `${home.score || '0'} - ${away.score || '0'}`,
+            status: displayStatus,
+            raw_status: rawStatus,
+            date: event.date,
+            time: event.date ? new Date(event.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
+            venue: comp?.venue?.fullName || 'TBD'
+          };
+        }).filter(m => m !== null);
+      }
+
+      getAllMatchesData() {
+        return {
+          success: true,
+          lastUpdate: this.lastUpdate,
+          total: this.allMatches.length,
+          matches: this.allMatches
+        };
+      }
+    }
+
+    const espnExtractor = new ESPNSoccerExtractor();
+    window.ESPNSoccerData = {
+      getAllMatches: () => espnExtractor.dataReady ? espnExtractor.getAllMatchesData() : null,
+      isReady: () => espnExtractor.dataReady,
+      loadData: () => espnExtractor.loadData()
+    };
+
+    const output = document.getElementById('jsonOutput');
+    
+    async function updateData() {
+      output.textContent = 'Loading live soccer data...';
+      await espnExtractor.loadData();
+      if (espnExtractor.dataReady) {
+        const json = espnExtractor.getAllMatchesData();
+        output.textContent = JSON.stringify(json, null, 2);
+      } else {
+        output.textContent = 'Failed to load live data';
+      }
+    }
+
+    // Initial load
+    updateData();
+
+    // Refresh data every 5 minutes (300000 ms)
+    setInterval(updateData, 300000);
+  </script>
+</body>
+</html>
